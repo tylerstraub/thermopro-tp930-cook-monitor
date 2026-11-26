@@ -27,9 +27,11 @@ simulated samples in a temporary database. Stop the server with Ctrl+C.
 
 Choose a 15-minute, 1-hour, 2-hour, or 8-hour window. Drag to orbit the 3D
 chart or switch to 2D for a flat comparison. Use the zoom buttons to narrow
-the time range. Select a sample on the chart or timeline to see its exact
-temperatures, then select **Follow** to return to the latest sample.
-Select a probe in the readout to show or hide its trace.
+the time range. Select a sample on the chart or scrub the timeline to hold
+the view and inspect the nearest recorded temperatures. Use the arrow keys
+on the timeline to step between samples. Toggle **Follow latest** to hold the
+current view or return to incoming readings. Select a probe in the readout
+to show or hide its trace.
 
 The turkey in the header stays still when the system preference is set to
 reduce motion.

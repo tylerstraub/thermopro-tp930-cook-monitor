@@ -55,12 +55,12 @@
             <canvas id="chart" tabindex="0" aria-label="Interactive temperature history, in degrees Fahrenheit" aria-describedby="chart-help chart-keys"></canvas>
             <div id="empty" class="empty">Waiting for temperature history</div>
             <p id="chart-help" class="chart-help">Drag to orbit · +/− to zoom · Select to pin</p>
-            <p id="chart-keys" class="visually-hidden">In 3D, use the arrow keys to orbit. Press Escape to follow the latest sample. Use the timeline to select a sample with the keyboard.</p>
+            <p id="chart-keys" class="visually-hidden">In 3D, use the arrow keys to orbit. Hold Shift while scrolling to zoom around the pointer. Use the timeline arrow keys to step between samples. Press Escape to follow the latest sample.</p>
           </div>
           <aside class="telemetry-readout" aria-label="Selected sample">
             <div class="readout-head">
               <span id="sample-mode" class="sample-mode">Latest sample</span>
-              <button type="button" id="follow-latest" aria-pressed="true">Follow</button>
+              <button type="button" id="follow-latest" aria-pressed="true">Follow latest</button>
             </div>
             <time id="sample-time">—</time>
             <div id="legend" class="legend" role="group" aria-label="Toggle probe traces"></div>
@@ -68,7 +68,7 @@
         </div>
         <div class="timeline">
           <span id="timeline-start">—</span>
-          <input id="scrubber" type="range" min="0" max="1" value="1" step="any" aria-label="Inspect a historical sample">
+          <input id="scrubber" type="range" min="0" max="10000" value="10000" step="1" aria-label="Inspect temperature history">
           <span id="timeline-end">—</span>
         </div>
       </div>

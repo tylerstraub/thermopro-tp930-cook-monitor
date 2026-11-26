@@ -28,16 +28,19 @@ const sampleMode = document.querySelector("#sample-mode");
 const sampleTime = document.querySelector("#sample-time");
 const zoomIn = document.querySelector("#zoom-in");
 const zoomOut = document.querySelector("#zoom-out");
+const timelineStart = document.querySelector("#timeline-start");
+const timelineEnd = document.querySelector("#timeline-end");
+const zoomLevel = document.querySelector("#zoom-level");
+const timelineSteps = Number(scrubber.max);
 const chartHelp = document.querySelector("#chart-help");
 const defaultCamera = { yaw: -0.25, pitch: 0.27 };
 const camera = { ...defaultCamera };
 let orbit = true;
 let zoom = 1;
-let viewEnd = null;
-let pin = null;
+let inspection = null;
 let hover = null;
 let drag = null;
-let displayed = [];
+let chartFrame = null;
 let hitTest = null;
 let frame;
 
@@ -134,15 +137,24 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-function bounds() {
+function bounds(through, requestedEnd) {
   const span = windowSeconds / zoom;
-  const end = clamp(viewEnd ?? historyTime, historyTime - windowSeconds + span, historyTime);
+  const end = clamp(requestedEnd, through - windowSeconds + span, through);
   return { start: end - span, end, span };
 }
 
+function beginInspection() {
+  if (!inspection && chartFrame?.points.length) {
+    const { source, through, end, last } = chartFrame;
+    // History refreshes replace the array, so this view keeps its own stable snapshot.
+    inspection = { source, through, end, time: last };
+    hover = null;
+  }
+  return inspection;
+}
+
 function followLatest() {
-  viewEnd = null;
-  pin = null;
+  inspection = null;
   hover = null;
 }
 
@@ -153,15 +165,16 @@ function drawChart() {
   });
 }
 
-function updateReadout(points, start, end, displayClock) {
-  const wanted = hover ?? pin;
+function updateReadout(view) {
+  const { points, first, last } = view;
+  const wanted = inspection ? inspection.time : hover;
   const point = wanted == null ? points.at(-1) : points[nearestIndex(points, wanted)];
-  const live = pin == null && viewEnd == null;
+  const following = inspection == null;
   if (!point) sampleMode.textContent = "No sample";
   else if (point.slice(1).every((value) => value == null)) sampleMode.textContent = "No probe readings";
-  else if (hover != null) sampleMode.textContent = "Inspecting";
-  else if (pin != null) sampleMode.textContent = "Pinned sample";
-  else sampleMode.textContent = live ? "Latest sample" : "Last in view";
+  else if (following) sampleMode.textContent = hover == null ? "Latest sample" : "Inspecting";
+  else sampleMode.textContent = Math.abs(point[0] - wanted) < 1 ? "Pinned sample" : "Nearest sample";
+
   sampleTime.textContent = point ? preciseClock.format(datetime(point[0])) : "—";
   if (point) sampleTime.dateTime = datetime(point[0]).toISOString();
   else sampleTime.removeAttribute("datetime");
@@ -169,16 +182,21 @@ function updateReadout(points, start, end, displayClock) {
     const value = point?.[channel + 1];
     sample.textContent = value == null ? "—" : `${value.toFixed(1)}°`;
   });
-  scrubber.max = end - start;
-  scrubber.value = point ? point[0] - start : scrubber.max;
-  scrubber.disabled = points.length < 2;
-  scrubber.setAttribute("aria-valuetext", point ? sampleTime.textContent : "No sample");
-  document.querySelector("#timeline-start").textContent = historyTime ? displayClock.format(datetime(start)) : "—";
-  document.querySelector("#timeline-end").textContent = historyTime ? displayClock.format(datetime(end)) : "—";
-  follow.setAttribute("aria-pressed", live);
-  zoomIn.disabled = zoom >= 16 || !historyTime;
+
+  const hasTimeline = points.length > 1 && last > first;
+  scrubber.disabled = !hasTimeline;
+  const position = following || !hasTimeline ? timelineSteps
+    : Math.round(timelineSteps * clamp((inspection.time - first) / (last - first), 0, 1));
+  if (Number(scrubber.value) !== position) scrubber.value = position;
+  scrubber.setAttribute("aria-valuetext", point ? preciseClock.format(datetime(inspection?.time ?? last)) : "No sample");
+  const timeLabel = last - first < 600 ? preciseClock : clock;
+  timelineStart.textContent = points.length ? timeLabel.format(datetime(first)) : "—";
+  timelineEnd.textContent = points.length ? timeLabel.format(datetime(last)) : "—";
+  follow.disabled = !inspection && points.length === 0;
+  follow.setAttribute("aria-pressed", following);
+  zoomIn.disabled = zoom >= 16 || !view.through;
   zoomOut.disabled = zoom <= 1;
-  document.querySelector("#zoom-level").textContent = `${Number(zoom.toFixed(1))}×`;
+  zoomLevel.textContent = `${Number(zoom.toFixed(1))}×`;
   return wanted == null ? null : point;
 }
 
@@ -268,12 +286,15 @@ function renderChart() {
   context.clearRect(0, 0, width, height);
   hitTest = null;
 
-  const { start, end, span } = bounds();
-  displayed = history.filter(([time]) => time >= start && time <= end);
-  if (pin != null && (pin < start || pin > end)) pin = null;
+  const source = inspection?.source ?? history;
+  const through = inspection?.through ?? historyTime;
+  const { start, end, span } = bounds(through, inspection?.end ?? through);
+  const displayed = source.filter(([time]) => time >= start && time <= end);
+  chartFrame = { source, through, start, end, span, points: displayed,
+    first: displayed[0]?.[0], last: displayed.at(-1)?.[0] };
   if (hover != null && (hover < start || hover > end)) hover = null;
   const displayClock = span < 600 ? preciseClock : clock;
-  const marker = updateReadout(displayed, start, end, displayClock);
+  const marker = updateReadout(chartFrame);
   const guides = targets.map((target, index) => visible[index] && target != null ? target : null);
   let low = Infinity;
   let high = -Infinity;
@@ -290,10 +311,10 @@ function renderChart() {
   empty.hidden = hasData;
   empty.textContent = !visible.some(Boolean) ? "Select a probe to show its trace"
     : historyUnavailable ? "Temperature history unavailable"
-    : historyTime ? "No readings in this window" : "Waiting for temperature history";
+    : through ? "No readings in this window" : "Waiting for temperature history";
   document.querySelector("#range-summary").textContent = historyUnavailable
     ? hasData ? "History unavailable · showing last chart" : "History unavailable"
-    : historyTime ? `Temperature history · ${displayClock.format(datetime(start))} – ${displayClock.format(datetime(end))}`
+    : through ? `${inspection ? "Reviewing history" : "Temperature history"} · ${displayClock.format(datetime(start))} – ${displayClock.format(datetime(end))}`
     : "Temperature history";
   if (!hasData || width < 130) return;
 
@@ -400,7 +421,7 @@ function renderChart() {
       const pixel = project(x, temp(value), lane);
       pixel.time = x;
       segment.push(pixel);
-      projected.push([pixel, point[0]]);
+      if (orbit) projected.push([pixel, point[0]]);
     }
     drawSegment();
     if (last) {
@@ -414,8 +435,9 @@ function renderChart() {
 
   if (marker) {
     const x = elapsed(marker[0]);
+    const cursor = elapsed(clamp(inspection?.time ?? marker[0], start, end));
     context.setLineDash([3, 5]);
-    chartPath([project(x, 1, 0), floor(x, 0), floor(x)], "#e7e9e5a0");
+    chartPath([project(cursor, 1, 0), floor(cursor, 0), floor(cursor)], "#e7e9e5a0");
     context.setLineDash([]);
     visible.forEach((show, index) => {
       const value = marker[index + 1];
@@ -428,7 +450,9 @@ function renderChart() {
   }
 
   hitTest = (x, y) => {
-    let nearest;
+    const left = floor(0)[0];
+    const right = floor(1)[0];
+    let nearest = start + clamp((x - left) / (right - left), 0, 1) * span;
     let distance = 22 ** 2;
     for (const [[px, py], time] of projected) {
       const squared = (px - x) ** 2 + (py - y) ** 2;
@@ -437,30 +461,33 @@ function renderChart() {
         distance = squared;
       }
     }
-    const left = floor(0)[0];
-    const right = floor(1)[0];
-    return nearest ?? displayed[nearestIndex(displayed, start + clamp((x - left) / (right - left), 0, 1) * span)]?.[0];
+    return displayed[nearestIndex(displayed, nearest)]?.[0];
   };
 }
 
-function changeZoom(factor, anchor = hover ?? pin) {
-  const { start, end, span } = bounds();
+function changeZoom(factor, pointerTime) {
+  if (!chartFrame?.through) return;
   const next = clamp(zoom * factor, 1, 16);
-  if (next === zoom || !historyTime) return;
-  if (anchor != null && anchor >= start && anchor <= end) {
-    viewEnd = anchor + ((end - anchor) / span) * (windowSeconds / next);
+  if (next === zoom) return;
+  if (pointerTime != null) {
+    const view = beginInspection();
+    if (view) view.time = pointerTime;
+  }
+  if (inspection) {
+    const { start, end, span } = bounds(inspection.through, inspection.end);
+    const anchor = clamp(inspection.time, start, end);
+    inspection.end = anchor + (end - anchor) / span * (windowSeconds / next);
   }
   zoom = next;
-  if (zoom === 1) viewEnd = null;
   hover = null;
   drawChart();
 }
 
-function selectSample(time) {
+function selectTime(time) {
   if (time == null) return;
-  pin = time;
-  viewEnd = bounds().end;
-  hover = null;
+  const view = beginInspection();
+  if (!view) return;
+  view.time = time;
   drawChart();
 }
 
@@ -487,25 +514,32 @@ canvas.addEventListener("pointermove", (event) => {
       camera.pitch = clamp(drag.pitch + dy * .005, .04, .72);
       hover = null;
       drawChart();
-    } else selectSample(pointerSample(event));
-  } else {
-    hover = pointerSample(event) ?? null;
-    drawChart();
+    } else selectTime(pointerSample(event));
+  } else if (!inspection) {
+    const next = pointerSample(event) ?? null;
+    if (next !== hover) {
+      hover = next;
+      drawChart();
+    }
   }
 });
 
 canvas.addEventListener("pointerup", (event) => {
   if (!event.isPrimary || !drag) return;
-  if (!drag.moved) selectSample(pointerSample(event));
+  if (!drag.moved) selectTime(pointerSample(event));
   drag = null;
 });
 canvas.addEventListener("lostpointercapture", () => { drag = null; });
-canvas.addEventListener("pointerleave", () => { hover = null; drawChart(); });
+canvas.addEventListener("pointerleave", () => {
+  if (hover == null) return;
+  hover = null;
+  drawChart();
+});
 canvas.addEventListener("wheel", (event) => {
-  if (document.activeElement !== canvas && !event.shiftKey) return;
-  if (event.ctrlKey || event.metaKey || !historyTime || event.deltaY === 0) return;
+  const delta = event.deltaY || event.deltaX;
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || !chartFrame?.through || !delta) return;
   event.preventDefault();
-  changeZoom(event.deltaY < 0 ? 1.35 : 1 / 1.35, pointerSample(event));
+  changeZoom(delta < 0 ? 1.35 : 1 / 1.35, pointerSample(event));
 }, { passive: false });
 
 canvas.addEventListener("keydown", (event) => {
@@ -539,17 +573,40 @@ document.querySelectorAll("[data-view]").forEach((button) => {
 });
 zoomIn.addEventListener("click", () => changeZoom(2));
 zoomOut.addEventListener("click", () => changeZoom(.5));
-follow.addEventListener("click", () => { followLatest(); drawChart(); });
+follow.addEventListener("click", () => {
+  if (inspection) followLatest();
+  else beginInspection();
+  drawChart();
+});
+scrubber.addEventListener("pointerdown", event => {
+  if (event.isPrimary && event.button === 0) {
+    beginInspection();
+    drawChart();
+  }
+});
 scrubber.addEventListener("input", () => {
-  const time = bounds().start + Number(scrubber.value);
-  selectSample(displayed[nearestIndex(displayed, time)]?.[0]);
+  if (!chartFrame?.points.length) return;
+  const { first, last } = chartFrame;
+  selectTime(first + Number(scrubber.value) / timelineSteps * (last - first));
 });
 scrubber.addEventListener("keydown", (event) => {
+  const points = chartFrame?.points;
+  if (!points?.length) return;
+  if (event.key === "Escape") {
+    followLatest();
+    drawChart();
+    return;
+  }
+  if (event.key === "Home" || event.key === "End") {
+    event.preventDefault();
+    selectTime(points.at(event.key === "Home" ? 0 : -1)[0]);
+    return;
+  }
   if (!event.key.startsWith("Arrow")) return;
   event.preventDefault();
-  const current = pin == null ? displayed.length - 1 : nearestIndex(displayed, pin);
+  const current = inspection ? nearestIndex(points, inspection.time) : points.length - 1;
   const direction = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : -1;
-  selectSample(displayed[clamp(current + direction, 0, displayed.length - 1)]?.[0]);
+  selectTime(points[clamp(current + direction, 0, points.length - 1)][0]);
 });
 document.querySelector("#reset-camera").addEventListener("click", () => {
   Object.assign(camera, defaultCamera);
@@ -600,6 +657,7 @@ async function refresh() {
       historyRequest += 1;
       pendingHistory = null;
       history = [];
+      chartFrame = null;
       followLatest();
       historyTime = 0;
       historyWindow = undefined;
