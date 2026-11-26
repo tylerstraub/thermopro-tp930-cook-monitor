@@ -1,8 +1,8 @@
 # ThermoPro TP930 Cook Monitor
 
 A local Bluetooth dashboard and SQLite logger for the **ThermoPro TP930**.
-Follow four probes and the battery from a browser, graph temperature history,
-and configure visual targets per channel. The browser assets, API, and
+Follow four probes and the battery from a browser, explore temperature history
+in 3D or 2D, and configure visual targets per channel. The browser assets, API, and
 database run on your host.
 
 ![Cook Monitor dashboard showing four simulated probes and temperature history](docs/dashboard.png)
@@ -22,6 +22,17 @@ cook-monitor --demo
 
 Open <http://127.0.0.1:8000>. The demo runs without Bluetooth and stores its
 simulated samples in a temporary database. Stop the server with Ctrl+C.
+
+## Explore thermal telemetry
+
+Choose a 15-minute, 1-hour, 2-hour, or 8-hour window. Drag to orbit the 3D
+chart or switch to 2D for a flat comparison. Use the zoom buttons to narrow
+the time range. Select a sample on the chart or timeline to see its exact
+temperatures, then select **Follow** to return to the latest sample.
+Select a probe in the readout to show or hide its trace.
+
+The turkey in the header stays still when the system preference is set to
+reduce motion.
 
 ## Connect a thermometer
 

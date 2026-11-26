@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tp930-cook-monitor"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local Bluetooth dashboard and SQLite logger for the ThermoPro TP930."
 readme = "README.md"
 requires-python = ">=3.11"

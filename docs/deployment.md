@@ -39,6 +39,21 @@ unit. The systemd example has not been tested with a TP930 on Linux. Logging
 pauses while the host is asleep. A foreground run needs to be started again
 after a reboot.
 
+## Upgrade an existing installation
+
+Install the new version in a separate virtual environment first and verify it
+with `cook-monitor --demo --port 0`. Keep the previous environment available
+for rollback. Save the current launch arguments, service configuration, and
+absolute database path.
+
+After the cook, make a SQLite backup and stop the old monitor. Point the
+launcher or service at the new executable and reuse the existing arguments
+and database path. Verify the dashboard shows a fresh reading and that
+pre-upgrade history is still visible. Run one collector per thermometer.
+
+To roll back, stop the new monitor and point the launcher back at the previous
+executable with the same configuration and database path.
+
 ## Move or back up a cook
 
 Stop the monitor before copying its SQLite database and any companion

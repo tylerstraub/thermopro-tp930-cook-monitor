@@ -16,6 +16,7 @@
         <p class="device">ThermoPro / TP930</p>
         <h1>LET HIM COOK</h1>
       </div>
+      <canvas id="turkey-hologram" class="hero-hologram" aria-hidden="true"></canvas>
       <div class="connection" aria-label="Monitor status">
         <span id="status" class="status" role="status">Connecting</span>
         <span id="battery" class="battery"></span>
@@ -26,7 +27,7 @@
     <section class="history" aria-labelledby="history-title">
       <div class="history-head">
         <div>
-          <h2 id="history-title">Temperature history</h2>
+          <h2 id="history-title">Thermal telemetry</h2>
           <p id="range-summary"></p>
         </div>
         <div class="windows" role="group" aria-label="History window">
@@ -36,11 +37,41 @@
           <button type="button" data-window="28800" aria-pressed="false">8h</button>
         </div>
       </div>
-      <div class="plot">
-        <canvas id="chart" role="img" aria-label="Temperature history by probe, in degrees Fahrenheit"></canvas>
-        <div id="empty" class="empty">Waiting for temperature history</div>
+      <div class="telemetry">
+        <div class="telemetry-tools">
+          <div class="view-controls" role="group" aria-label="Chart view">
+            <button type="button" data-view="3d" aria-pressed="true">3D orbit</button>
+            <button type="button" data-view="2d" aria-pressed="false">2D chart</button>
+          </div>
+          <div class="zoom-controls" role="group" aria-label="Chart zoom">
+            <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+            <span id="zoom-level">1×</span>
+            <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+          </div>
+          <button type="button" id="reset-camera" aria-label="Reset view">Reset</button>
+        </div>
+        <div class="telemetry-body">
+          <div class="plot">
+            <canvas id="chart" tabindex="0" aria-label="Interactive temperature history, in degrees Fahrenheit" aria-describedby="chart-help chart-keys"></canvas>
+            <div id="empty" class="empty">Waiting for temperature history</div>
+            <p id="chart-help" class="chart-help">Drag to orbit · +/− to zoom · Select to pin</p>
+            <p id="chart-keys" class="visually-hidden">In 3D, use the arrow keys to orbit. Press Escape to follow the latest sample. Use the timeline to select a sample with the keyboard.</p>
+          </div>
+          <aside class="telemetry-readout" aria-label="Selected sample">
+            <div class="readout-head">
+              <span id="sample-mode" class="sample-mode">Latest sample</span>
+              <button type="button" id="follow-latest" aria-pressed="true">Follow</button>
+            </div>
+            <time id="sample-time">—</time>
+            <div id="legend" class="legend" role="group" aria-label="Toggle probe traces"></div>
+          </aside>
+        </div>
+        <div class="timeline">
+          <span id="timeline-start">—</span>
+          <input id="scrubber" type="range" min="0" max="1" value="1" step="any" aria-label="Inspect a historical sample">
+          <span id="timeline-end">—</span>
+        </div>
       </div>
-      <div id="legend" class="legend" role="group" aria-label="Visible traces"></div>
     </section>
     <details id="device-details" class="device-details" hidden>
       <summary>Thermometer details</summary>

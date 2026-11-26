@@ -1,8 +1,6 @@
 const palette = ["#f3f3ef", "#b7c5c9", "#aac2a3", "#91ceff"];
 const tracePatterns = [[], [9, 4], [2, 4], [12, 4, 2, 4]];
 const theme = getComputedStyle(document.documentElement);
-const chartText = theme.getPropertyValue("--muted").trim();
-const chartGrid = theme.getPropertyValue("--grid").trim();
 const chartFont = theme.getPropertyValue("--mono").trim();
 const canvas = document.querySelector("#chart");
 const context = canvas.getContext("2d");
@@ -24,6 +22,25 @@ let windowSeconds = 7200;
 let snapshot;
 let offline = false;
 
+const scrubber = document.querySelector("#scrubber");
+const follow = document.querySelector("#follow-latest");
+const sampleMode = document.querySelector("#sample-mode");
+const sampleTime = document.querySelector("#sample-time");
+const zoomIn = document.querySelector("#zoom-in");
+const zoomOut = document.querySelector("#zoom-out");
+const chartHelp = document.querySelector("#chart-help");
+const defaultCamera = { yaw: -0.25, pitch: 0.27 };
+const camera = { ...defaultCamera };
+let orbit = true;
+let zoom = 1;
+let viewEnd = null;
+let pin = null;
+let hover = null;
+let drag = null;
+let displayed = [];
+let hitTest = null;
+let frame;
+
 const cards = names.map((name, index) => {
   const card = document.createElement("article");
   card.className = "probe";
@@ -41,7 +58,10 @@ const cards = names.map((name, index) => {
   trace.innerHTML = '<span class="swatch" aria-hidden="true"></span>';
   const traceName = document.createElement("span");
   traceName.textContent = name;
-  trace.append(traceName);
+  const sample = document.createElement("span");
+  sample.className = "sample-value";
+  sample.textContent = "—";
+  trace.append(traceName, sample);
   trace.addEventListener("click", () => {
     visible[index] = !visible[index];
     trace.setAttribute("aria-pressed", visible[index]);
@@ -51,6 +71,7 @@ const cards = names.map((name, index) => {
   return {
     name: card.querySelector("h2 span"),
     traceName,
+    sample,
     temperature: card.querySelector(".temperature span"),
     detail: card.querySelector(".probe-detail"),
   };
@@ -109,127 +130,433 @@ function showReadings() {
   });
 }
 
-function drawChart() {
-  const { width, height } = canvas.getBoundingClientRect();
-  const scale = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  context.setTransform(scale, 0, 0, scale, 0, 0);
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
 
-  const end = historyTime;
-  const start = end - windowSeconds;
-  const points = history.filter(([time]) => time >= start);
-  const guides = [...new Set(targets.filter((target, index) => visible[index] && target != null))];
+function bounds() {
+  const span = windowSeconds / zoom;
+  const end = clamp(viewEnd ?? historyTime, historyTime - windowSeconds + span, historyTime);
+  return { start: end - span, end, span };
+}
+
+function followLatest() {
+  viewEnd = null;
+  pin = null;
+  hover = null;
+}
+
+function drawChart() {
+  frame ??= requestAnimationFrame(() => {
+    frame = undefined;
+    renderChart();
+  });
+}
+
+function updateReadout(points, start, end, displayClock) {
+  const wanted = hover ?? pin;
+  const point = wanted == null ? points.at(-1) : points[nearestIndex(points, wanted)];
+  const live = pin == null && viewEnd == null;
+  if (!point) sampleMode.textContent = "No sample";
+  else if (point.slice(1).every((value) => value == null)) sampleMode.textContent = "No probe readings";
+  else if (hover != null) sampleMode.textContent = "Inspecting";
+  else if (pin != null) sampleMode.textContent = "Pinned sample";
+  else sampleMode.textContent = live ? "Latest sample" : "Last in view";
+  sampleTime.textContent = point ? preciseClock.format(datetime(point[0])) : "—";
+  if (point) sampleTime.dateTime = datetime(point[0]).toISOString();
+  else sampleTime.removeAttribute("datetime");
+  cards.forEach(({ sample }, channel) => {
+    const value = point?.[channel + 1];
+    sample.textContent = value == null ? "—" : `${value.toFixed(1)}°`;
+  });
+  scrubber.max = end - start;
+  scrubber.value = point ? point[0] - start : scrubber.max;
+  scrubber.disabled = points.length < 2;
+  scrubber.setAttribute("aria-valuetext", point ? sampleTime.textContent : "No sample");
+  document.querySelector("#timeline-start").textContent = historyTime ? displayClock.format(datetime(start)) : "—";
+  document.querySelector("#timeline-end").textContent = historyTime ? displayClock.format(datetime(end)) : "—";
+  follow.setAttribute("aria-pressed", live);
+  zoomIn.disabled = zoom >= 16 || !historyTime;
+  zoomOut.disabled = zoom <= 1;
+  document.querySelector("#zoom-level").textContent = `${Number(zoom.toFixed(1))}×`;
+  return wanted == null ? null : point;
+}
+
+function nearestIndex(points, time) {
+  let left = 0;
+  let right = points.length - 1;
+  while (left < right) {
+    const middle = (left + right) >> 1;
+    if (points[middle][0] < time) left = middle + 1;
+    else right = middle;
+  }
+  return left > 0 && time - points[left - 1][0] < points[left][0] - time ? left - 1 : left;
+}
+
+function projector(width, height) {
+  const left = width < 480 ? 46 : 60;
+  const right = width - (width < 480 ? 27 : 53);
+  const top = 32;
+  const bottom = height - 59;
+  if (!orbit) return (x, y) => [left + x * (right - left), bottom - y * (bottom - top)];
+
+  const cosYaw = Math.cos(camera.yaw);
+  const sinYaw = Math.sin(camera.yaw);
+  const cosPitch = Math.cos(camera.pitch);
+  const sinPitch = Math.sin(camera.pitch);
+  const project = (time, temperature, lane) => {
+    const x = (time - 0.5) * 3.4;
+    const y = (temperature - 0.5) * 1.75;
+    const z = (lane - 0.5) * 1.2;
+    const rotatedDepth = -x * sinYaw + z * cosYaw;
+    const perspective = 5 / (5 - y * sinPitch - rotatedDepth * cosPitch);
+    return [
+      (x * cosYaw + z * sinYaw) * perspective,
+      (y * cosPitch - rotatedDepth * sinPitch) * perspective,
+    ];
+  };
+  const corners = [0, 1].flatMap((x) => [0, 1].flatMap((y) => [0, 1].map((z) => project(x, y, z))));
+  const minX = Math.min(...corners.map(([x]) => x));
+  const maxX = Math.max(...corners.map(([x]) => x));
+  const minY = Math.min(...corners.map(([, y]) => y));
+  const maxY = Math.max(...corners.map(([, y]) => y));
+  return (x, y, z) => {
+    const [px, py] = project(x, y, z);
+    return [left + (px - minX) * (right - left) / (maxX - minX),
+      bottom - (py - minY) * (bottom - top) / (maxY - minY)];
+  };
+}
+
+function chartPath(points, color, fill = null) {
+  context.beginPath();
+  context.moveTo(...points[0]);
+  for (let index = 1; index < points.length; index += 1) context.lineTo(...points[index]);
+  if (fill) {
+    context.closePath();
+    context.fillStyle = fill;
+    context.fill();
+  }
+  if (color) {
+    context.strokeStyle = color;
+    context.stroke();
+  }
+}
+
+function chartLabel(text, [x, y], { dx = 0, dy = 0, align = "left", color = "#a3a5a5" } = {}) {
+  context.fillStyle = color;
+  context.textAlign = align;
+  context.fillText(text, x + dx, y + dy);
+}
+
+function chartDot([x, y], color, radius) {
+  context.beginPath();
+  context.arc(x, y, radius, 0, Math.PI * 2);
+  context.fillStyle = color;
+  context.fill();
+}
+
+function renderChart() {
+  const { width, height } = canvas.getBoundingClientRect();
+  const scale = Math.min(2, window.devicePixelRatio || 1);
+  const pixelWidth = Math.round(width * scale);
+  const pixelHeight = Math.round(height * scale);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.clearRect(0, 0, width, height);
+  hitTest = null;
+
+  const { start, end, span } = bounds();
+  displayed = history.filter(([time]) => time >= start && time <= end);
+  if (pin != null && (pin < start || pin > end)) pin = null;
+  if (hover != null && (hover < start || hover > end)) hover = null;
+  const displayClock = span < 600 ? preciseClock : clock;
+  const marker = updateReadout(displayed, start, end, displayClock);
+  const guides = targets.map((target, index) => visible[index] && target != null ? target : null);
   let low = Infinity;
   let high = -Infinity;
-  for (const [, ...temperatures] of points) {
-    temperatures.forEach((value, index) => {
-      if (visible[index] && value != null) {
+  for (const point of displayed) {
+    visible.forEach((show, index) => {
+      const value = point[index + 1];
+      if (show && value != null) {
         low = Math.min(low, value);
         high = Math.max(high, value);
       }
     });
   }
-
   const hasData = Number.isFinite(low);
   empty.hidden = hasData;
-  empty.textContent = visible.some(Boolean)
-    ? historyUnavailable ? "" : historyTime ? "No readings in this window" : "Waiting for history"
-    : "Select a probe to show its trace";
+  empty.textContent = !visible.some(Boolean) ? "Select a probe to show its trace"
+    : historyUnavailable ? "Temperature history unavailable"
+    : historyTime ? "No readings in this window" : "Waiting for temperature history";
   document.querySelector("#range-summary").textContent = historyUnavailable
     ? hasData ? "History unavailable · showing last chart" : "History unavailable"
-    : hasData ? `${clock.format(datetime(points[0][0]))} – ${clock.format(datetime(points.at(-1)[0]))}` : "";
+    : historyTime ? `Temperature history · ${displayClock.format(datetime(start))} – ${displayClock.format(datetime(end))}`
+    : "Temperature history";
   if (!hasData || width < 130) return;
 
-  for (const guide of guides) {
-    low = Math.min(low, guide);
-    high = Math.max(high, guide);
+  for (const target of guides) {
+    if (target == null) continue;
+    low = Math.min(low, target);
+    high = Math.max(high, target);
   }
   const step = [5, 10, 20, 25, 50, 100, 200, 500].find((value) => value >= (high - low) / 5) ?? 1000;
-  low = Math.floor((low - step * 0.35) / step) * step;
-  high = Math.ceil((high + step * 0.35) / step) * step;
-  const fontSize = parseFloat(getComputedStyle(document.documentElement).fontSize) * .75;
-  context.font = `${fontSize}px ${chartFont}`;
-  const labelWidth = Math.max(context.measureText(`${low}°`).width, context.measureText(`${high}°`).width);
-  const left = Math.max(width < 500 ? 43 : 57, labelWidth + 16);
-  const right = width - (width < 500 ? 13 : 24);
-  const top = Math.max(18, fontSize);
-  const bottom = height - Math.max(34, fontSize + 18);
-  const x = (time) => left + ((time - start) / windowSeconds) * (right - left);
-  const y = (value) => bottom - ((value - low) / (high - low)) * (bottom - top);
+  low = Math.floor((low - step * .35) / step) * step;
+  high = Math.ceil((high + step * .35) / step) * step;
 
-  context.fillStyle = chartText;
-  context.strokeStyle = chartGrid;
-  context.textAlign = "right";
+  const project = projector(width, height);
+  const temp = (value) => (value - low) / (high - low);
+  const elapsed = (time) => (time - start) / span;
+  const floor = (x, z = 1) => project(x, 0, z);
+  const divisions = width < 470 ? 2 : width < 720 || span < 600 ? 4 : 6;
+  const grid = "#3b3d3d";
+  const minorGrid = "#292b2b";
+  context.font = `${width < 480 ? 10 : 11}px ${chartFont}`;
   context.textBaseline = "middle";
+  context.lineWidth = 1;
+  context.lineJoin = "round";
+  context.lineCap = "round";
+
+  if (orbit) {
+    chartPath([floor(0, 0), floor(1, 0), floor(1), floor(0)], grid, "#151616");
+    chartPath([floor(0, 0), floor(1, 0), project(1, 1, 0), project(0, 1, 0)], grid, "#121313");
+    chartPath([floor(0, 0), project(0, 1, 0), project(0, 1, 1), floor(0)], grid, "#181a1a");
+  }
   for (let value = low; value <= high; value += step) {
-    const offset = y(value);
-    context.beginPath();
-    context.moveTo(left, offset);
-    context.lineTo(right, offset);
-    context.stroke();
-    context.fillText(`${value}°`, left - 9, offset);
+    const y = temp(value);
+    chartPath([project(0, y, 0), project(1, y, 0)], grid);
+    if (orbit) chartPath([project(0, y, 0), project(0, y, 1)], minorGrid);
+    chartLabel(`${value}°`, project(0, y, 1), { dx: -9, align: "right" });
+  }
+  for (let index = 0; index <= divisions; index += 1) {
+    const x = index / divisions;
+    chartPath([project(x, 1, 0), floor(x, 0), floor(x)], index % 2 ? minorGrid : grid);
+    chartLabel(displayClock.format(datetime(start + span * x)), floor(x), {
+      dy: 16,
+      align: index === 0 ? "left" : index === divisions ? "right" : "center",
+    });
+  }
+  chartLabel("°F", project(0, 1, 1), { dx: -9, dy: -15, align: "right", color: "#d2d5d2" });
+
+  if (!orbit) {
+    for (const target of new Set(guides)) {
+      if (target == null) continue;
+      const y = temp(target);
+      context.setLineDash([4, 6]);
+      chartPath([project(0, y), project(1, y)], "#a3a5a585");
+      context.setLineDash([]);
+      chartLabel(`${target}° target`, project(0, y), { dx: 8, dy: -8 });
+    }
   }
 
-  context.textBaseline = "top";
-  const labelSpacing = context.measureText(clock.format(datetime(end))).width + 12;
-  const divisions = Math.min(width >= 580 ? 4 : 2, Math.max(1, Math.floor((right - left) / labelSpacing)));
-  for (let i = 0; i <= divisions; i += 1) {
-    const time = start + (windowSeconds * i) / divisions;
-    context.textAlign = i === 0 ? "left" : i === divisions ? "right" : "center";
-    const offset = x(time);
-    context.beginPath();
-    context.moveTo(offset, top);
-    context.lineTo(offset, bottom);
-    context.stroke();
-    context.fillText(clock.format(datetime(time)), offset, bottom + 10);
-  }
-
-  context.setLineDash([5, 5]);
-  context.strokeStyle = "#737775";
-  for (const guide of guides) {
-    context.beginPath();
-    context.moveTo(left, y(guide));
-    context.lineTo(right, y(guide));
-    context.stroke();
-  }
-  context.setLineDash([]);
-  context.fillStyle = chartText;
-  context.textAlign = "left";
-  context.textBaseline = "bottom";
-  for (const guide of guides) {
-    context.fillText(`${guide}° target`, left + 7, y(guide) - 3);
-  }
-
-  context.lineWidth = 2;
+  const projected = [];
   visible.forEach((show, index) => {
     if (!show) return;
-    context.setLineDash(tracePatterns[index]);
-    context.strokeStyle = palette[index];
-    context.fillStyle = palette[index];
-    context.beginPath();
-    let penDown = false;
-    let lastPoint;
-    for (const [time, ...temperatures] of points) {
-      const value = temperatures[index];
+    const lane = (index + .5) / visible.length;
+    const color = palette[index];
+    const target = guides[index];
+    if (orbit) chartPath([floor(0, lane), floor(1, lane)], color + "44");
+    if (orbit && target != null) {
+      const y = temp(target);
+      context.setLineDash([4, 6]);
+      chartPath([project(0, y, lane), project(1, y, lane)], color + "88");
+      context.setLineDash([]);
+      if (width >= 680) {
+        chartLabel(`${target}° target`, project(0, y, lane), { dx: 8, dy: -8, color });
+      }
+    }
+    let segment = [];
+    let last;
+    const drawSegment = () => {
+      if (!segment.length) return;
+      if (orbit && segment.length > 1) {
+        const ribbon = context.createLinearGradient(0, 24, 0, height - 36);
+        ribbon.addColorStop(0, color + "34");
+        ribbon.addColorStop(1, color + "0a");
+        chartPath([...segment, floor(segment.at(-1).time, lane), floor(segment[0].time, lane)], null, ribbon);
+      }
+      if (segment.length === 1) chartDot(segment[0], color, 2);
+      else {
+        context.lineWidth = 5;
+        chartPath(segment, color + "28");
+        context.lineWidth = 1.8;
+        context.setLineDash(tracePatterns[index]);
+        chartPath(segment, color);
+        context.setLineDash([]);
+        context.lineWidth = 1;
+      }
+      last = segment.at(-1);
+      segment = [];
+    };
+    for (const point of displayed) {
+      const value = point[index + 1];
       if (value == null) {
-        penDown = false;
+        drawSegment();
         continue;
       }
-      lastPoint = [x(time), y(value)];
-      if (penDown) context.lineTo(...lastPoint);
-      else context.moveTo(...lastPoint);
-      penDown = true;
+      const x = elapsed(point[0]);
+      const pixel = project(x, temp(value), lane);
+      pixel.time = x;
+      segment.push(pixel);
+      projected.push([pixel, point[0]]);
     }
-    context.stroke();
-    if (lastPoint) {
-      context.beginPath();
-      context.rect(lastPoint[0] - 2.5, lastPoint[1] - 2.5, 5, 5);
-      context.fill();
+    drawSegment();
+    if (last) {
+      chartDot(last, color + "40", 6);
+      chartDot(last, color, 3);
+    }
+    if (orbit && width >= 640) {
+      chartLabel(`P${index + 1}`, floor(1, lane), { dx: 8, dy: -1, color });
     }
   });
-  context.setLineDash([]);
+
+  if (marker) {
+    const x = elapsed(marker[0]);
+    context.setLineDash([3, 5]);
+    chartPath([project(x, 1, 0), floor(x, 0), floor(x)], "#e7e9e5a0");
+    context.setLineDash([]);
+    visible.forEach((show, index) => {
+      const value = marker[index + 1];
+      if (!show || value == null) return;
+      const lane = (index + .5) / visible.length;
+      const pixel = project(x, temp(value), lane);
+      chartDot(pixel, "#f3f3ef", 5);
+      chartDot(pixel, palette[index], 3);
+    });
+  }
+
+  hitTest = (x, y) => {
+    let nearest;
+    let distance = 22 ** 2;
+    for (const [[px, py], time] of projected) {
+      const squared = (px - x) ** 2 + (py - y) ** 2;
+      if (squared < distance) {
+        nearest = time;
+        distance = squared;
+      }
+    }
+    const left = floor(0)[0];
+    const right = floor(1)[0];
+    return nearest ?? displayed[nearestIndex(displayed, start + clamp((x - left) / (right - left), 0, 1) * span)]?.[0];
+  };
 }
+
+function changeZoom(factor, anchor = hover ?? pin) {
+  const { start, end, span } = bounds();
+  const next = clamp(zoom * factor, 1, 16);
+  if (next === zoom || !historyTime) return;
+  if (anchor != null && anchor >= start && anchor <= end) {
+    viewEnd = anchor + ((end - anchor) / span) * (windowSeconds / next);
+  }
+  zoom = next;
+  if (zoom === 1) viewEnd = null;
+  hover = null;
+  drawChart();
+}
+
+function selectSample(time) {
+  if (time == null) return;
+  pin = time;
+  viewEnd = bounds().end;
+  hover = null;
+  drawChart();
+}
+
+function pointerSample(event) {
+  const rect = canvas.getBoundingClientRect();
+  return hitTest?.(event.clientX - rect.left, event.clientY - rect.top);
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  canvas.setPointerCapture(event.pointerId);
+  drag = { x: event.clientX, y: event.clientY, ...camera, moved: false };
+});
+
+canvas.addEventListener("pointermove", (event) => {
+  if (!event.isPrimary) return;
+  if (drag) {
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    drag.moved ||= Math.hypot(dx, dy) > 4;
+    if (!drag.moved) return;
+    if (orbit) {
+      camera.yaw = clamp(drag.yaw + dx * .005, -.7, .7);
+      camera.pitch = clamp(drag.pitch + dy * .005, .04, .72);
+      hover = null;
+      drawChart();
+    } else selectSample(pointerSample(event));
+  } else {
+    hover = pointerSample(event) ?? null;
+    drawChart();
+  }
+});
+
+canvas.addEventListener("pointerup", (event) => {
+  if (!event.isPrimary || !drag) return;
+  if (!drag.moved) selectSample(pointerSample(event));
+  drag = null;
+});
+canvas.addEventListener("lostpointercapture", () => { drag = null; });
+canvas.addEventListener("pointerleave", () => { hover = null; drawChart(); });
+canvas.addEventListener("wheel", (event) => {
+  if (document.activeElement !== canvas && !event.shiftKey) return;
+  if (event.ctrlKey || event.metaKey || !historyTime || event.deltaY === 0) return;
+  event.preventDefault();
+  changeZoom(event.deltaY < 0 ? 1.35 : 1 / 1.35, pointerSample(event));
+}, { passive: false });
+
+canvas.addEventListener("keydown", (event) => {
+  const actions = {
+    ArrowLeft: () => { if (orbit) camera.yaw = clamp(camera.yaw - .1, -.7, .7); },
+    ArrowRight: () => { if (orbit) camera.yaw = clamp(camera.yaw + .1, -.7, .7); },
+    ArrowUp: () => { if (orbit) camera.pitch = clamp(camera.pitch - .08, .04, .72); },
+    ArrowDown: () => { if (orbit) camera.pitch = clamp(camera.pitch + .08, .04, .72); },
+    "+": () => changeZoom(2),
+    "-": () => changeZoom(.5),
+    Escape: () => followLatest(),
+  };
+  if (!Object.hasOwn(actions, event.key)) return;
+  if (!orbit && event.key.startsWith("Arrow")) return;
+  event.preventDefault();
+  actions[event.key]();
+  drawChart();
+});
+
+document.querySelectorAll("[data-view]").forEach((button) => {
+  button.addEventListener("click", () => {
+    orbit = button.dataset.view === "3d";
+    document.querySelector('[data-view][aria-pressed="true"]').setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-pressed", "true");
+    canvas.classList.toggle("flat", !orbit);
+    chartHelp.textContent = orbit
+      ? "Drag to orbit · +/− to zoom · Select to pin"
+      : "Drag to inspect · +/− to zoom · Select to pin";
+    drawChart();
+  });
+});
+zoomIn.addEventListener("click", () => changeZoom(2));
+zoomOut.addEventListener("click", () => changeZoom(.5));
+follow.addEventListener("click", () => { followLatest(); drawChart(); });
+scrubber.addEventListener("input", () => {
+  const time = bounds().start + Number(scrubber.value);
+  selectSample(displayed[nearestIndex(displayed, time)]?.[0]);
+});
+scrubber.addEventListener("keydown", (event) => {
+  if (!event.key.startsWith("Arrow")) return;
+  event.preventDefault();
+  const current = pin == null ? displayed.length - 1 : nearestIndex(displayed, pin);
+  const direction = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : -1;
+  selectSample(displayed[clamp(current + direction, 0, displayed.length - 1)]?.[0]);
+});
+document.querySelector("#reset-camera").addEventListener("click", () => {
+  Object.assign(camera, defaultCamera);
+  zoom = 1;
+  followLatest();
+  drawChart();
+});
 
 async function getJson(path) {
   const response = await fetch(path, { signal: AbortSignal.timeout(5000) });
@@ -238,16 +565,19 @@ async function getJson(path) {
 }
 
 let historyRequest = 0;
-async function refreshHistory() {
+let pendingHistory = null;
+async function refreshHistory({ replace = false } = {}) {
+  if (pendingHistory != null && !replace) return;
   const request = ++historyRequest;
+  pendingHistory = request;
   try {
     const requestedWindow = windowSeconds;
     const cursor = historyWindow === requestedWindow ? history.at(-1)?.[0] : null;
     const query = cursor == null ? "" : `&after=${cursor}`;
-    const data = await getJson(`/api/history?seconds=${windowSeconds}${query}`);
+    const data = await getJson(`/api/history?seconds=${requestedWindow}${query}`);
     if (request !== historyRequest) return;
     history = (cursor == null ? data.points : history.concat(data.points))
-      .filter(([time]) => time >= data.time - windowSeconds);
+      .filter(([time]) => time >= data.time - requestedWindow);
     historyTime = data.time;
     historyWindow = requestedWindow;
     historyUnavailable = false;
@@ -258,6 +588,8 @@ async function refreshHistory() {
       historyUnavailable = true;
       drawChart();
     }
+  } finally {
+    if (pendingHistory === request) pendingHistory = null;
   }
 }
 
@@ -266,7 +598,9 @@ async function refresh() {
     const next = await getJson("/api/latest");
     if (snapshot && snapshot.session !== next.session) {
       historyRequest += 1;
+      pendingHistory = null;
       history = [];
+      followLatest();
       historyTime = 0;
       historyWindow = undefined;
       historyUnavailable = false;
@@ -292,11 +626,217 @@ async function refresh() {
 
 document.querySelectorAll("[data-window]").forEach((button) => {
   button.addEventListener("click", () => {
-    windowSeconds = Number(button.dataset.window);
+    const next = Number(button.dataset.window);
+    if (next === windowSeconds) return;
+    windowSeconds = next;
+    zoom = 1;
+    followLatest();
+    drawChart();
     document.querySelector('[data-window][aria-pressed="true"]').setAttribute("aria-pressed", "false");
     button.setAttribute("aria-pressed", "true");
-    refreshHistory();
+    refreshHistory({ replace: true });
   });
 });
 new ResizeObserver(drawChart).observe(canvas);
 refresh();
+
+function mountTurkeyHologram(canvas) {
+  const ink = canvas.getContext("2d");
+  if (!ink) return;
+
+  const turn = Math.PI * 2;
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  const outlines = [];
+  const mesh = [];
+
+  function ellipsoid(center, radius, rows, sides, tilt = 0) {
+    const rings = Array.from({length: rows + 1}, (_, row) => {
+      const latitude = Math.PI * row / rows;
+      return Array.from({length: sides}, (_, side) => {
+        const longitude = turn * side / sides;
+        const x = radius[0] * Math.sin(latitude) * Math.cos(longitude);
+        const y = radius[1] * Math.cos(latitude);
+        const z = radius[2] * Math.sin(latitude) * Math.sin(longitude);
+        return [center[0] + x, center[1] + y * Math.cos(tilt) - z * Math.sin(tilt),
+          center[2] + y * Math.sin(tilt) + z * Math.cos(tilt)];
+      });
+    });
+    rings.slice(1, -1).forEach((ring) => mesh.push([...ring, ring[0]]));
+    for (let side = 0; side < sides; side += 1) mesh.push(rings.map((ring) => ring[side]));
+  }
+
+  // The tail fans out behind the body. Each feather bends back along its length.
+  for (let index = -4; index <= 4; index += 1) {
+    const angle = index * .29;
+    const length = 1.22 - Math.abs(index) * .044;
+    const feather = (along, across) => [
+      Math.sin(angle) * along + Math.cos(angle) * across,
+      -.12 + Math.cos(angle) * along - Math.sin(angle) * across,
+      -.43 - along * .30 - along * along * .09,
+    ];
+    const root = feather(.16, 0);
+    outlines.push([
+      root, feather(length * .65, -.105), feather(length * .91, -.13),
+      feather(length, -.068), feather(length, .068), feather(length * .91, .13),
+      feather(length * .65, .105), root,
+    ]);
+    mesh.push([root, feather(length, 0)]);
+  }
+  ellipsoid([0, -.18, -.02], [.45, .39, .57], 6, 12);
+  ellipsoid([0, .13, .46], [.17, .34, .16], 5, 8, .36);
+  ellipsoid([0, .47, .63], [.13, .141, .15], 4, 9);
+  outlines.push([[-.085, .45, .72], [0, .43, .9], [.085, .45, .72], [0, .50, .76], [-.085, .45, .72]]);
+  outlines.push([[0, .43, .76], [.025, .32, .72], [0, .285, .68], [-.025, .34, .71], [0, .43, .76]]);
+
+  for (const side of [-1, 1]) {
+    outlines.push([
+      [side * .25, .04, .27], [side * .43, -.05, .19], [side * .45, -.19, -.02],
+      [side * .29, -.37, -.43], [side * .33, -.15, -.38], [side * .25, .04, .27],
+    ]);
+    mesh.push([[side * .43, -.05, .19], [side * .29, -.37, -.43]]);
+    outlines.push([[side * .19, -.47, .03], [side * .23, -.73, .06], [side * .29, -.76, .25]]);
+    outlines.push([[side * .23, -.73, .06], [side * .16, -.76, .24]]);
+  }
+
+  const initialAngle = .68;
+  const padHeight = .99;
+  const padRadius = 1.18;
+
+  function projection(angle) {
+    const cosine = Math.cos(angle);
+    const sine = Math.sin(angle);
+    return ([x, y, z]) => {
+      const depth = z * cosine - x * sine;
+      const perspective = 3.9 / (3.9 - depth);
+      return [(x * cosine + z * sine) * perspective, (depth * .17 - y) * perspective, depth];
+    };
+  }
+
+  // Fit the swept silhouette once so the bird keeps its scale through the spin.
+  const vertices = [...outlines, ...mesh].flat();
+  let halfWidth = padRadius;
+  let minY = 0;
+  let maxY = padHeight + padRadius * .18;
+  for (let step = 0; step < 48; step += 1) {
+    const project = projection(turn * step / 48);
+    for (const vertex of vertices) {
+      const [x, y] = project(vertex);
+      halfWidth = Math.max(halfWidth, Math.abs(x));
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+  }
+
+  let width = 0;
+  let height = 0;
+  let visible = false;
+  let frame = null;
+  let lastFrame = 0;
+  let angle = initialAngle;
+
+  function render() {
+    const scale = Math.min((width - 10) / (2 * halfWidth), (height - 8) / (maxY - minY));
+    if (scale <= 0) return;
+    const cx = width / 2;
+    const cy = (height - scale * (minY + maxY)) / 2;
+    const worldProject = projection(angle);
+    const project = (point) => {
+      const [x, y, depth] = worldProject(point);
+      return [cx + x * scale, cy + y * scale, depth];
+    };
+
+    ink.clearRect(0, 0, width, height);
+    ink.lineJoin = "round";
+    const pad = cy + padHeight * scale;
+    for (const [size, opacity] of [[.92, .38], [padRadius, .18]]) {
+      ink.beginPath();
+      ink.ellipse(cx, pad, scale * size, scale * size * .18, 0, 0, turn);
+      ink.strokeStyle = `rgba(145, 206, 255, ${opacity})`;
+      ink.lineWidth = .75;
+      ink.stroke();
+    }
+
+    for (const [segments, lineWidth, opacities] of [
+      [mesh, .67, [.09, .23]],
+      [outlines, .92, [.36, .85]],
+    ]) {
+      const strokes = [new Path2D(), new Path2D()];
+      for (const segment of segments) {
+        const points = segment.map(project);
+        for (let index = 1; index < points.length; index += 1) {
+          const [x1, y1, z1] = points[index - 1];
+          const [x2, y2, z2] = points[index];
+          const stroke = strokes[z1 + z2 < -.1 ? 0 : 1];
+          stroke.moveTo(x1, y1);
+          stroke.lineTo(x2, y2);
+        }
+      }
+      ink.lineWidth = lineWidth;
+      strokes.forEach((stroke, index) => {
+        ink.strokeStyle = `rgba(145, 206, 255, ${opacities[index]})`;
+        ink.stroke(stroke);
+      });
+    }
+
+    const eyeSide = Math.sin(angle) > 0 ? -1 : 1;
+    const [eyeX, eyeY] = project([eyeSide * .105, .51, .71]);
+    ink.fillStyle = "#d6edf9";
+    ink.beginPath();
+    ink.arc(eyeX, eyeY, .95, 0, turn);
+    ink.fill();
+  }
+
+  function canAnimate() {
+    return visible && width > 0 && height > 0 && !motion.matches;
+  }
+
+  function animate(now) {
+    frame = null;
+    if (!canAnimate()) return;
+    const elapsed = lastFrame ? now - lastFrame : 0;
+    if (!lastFrame || elapsed >= 32) {
+      angle = (angle + Math.min(elapsed, 100) * turn / 16000) % turn;
+      lastFrame = now;
+      render();
+    }
+    frame = requestAnimationFrame(animate);
+  }
+
+  function syncAnimation() {
+    if (visible && width > 0 && height > 0) render();
+    if (canAnimate()) {
+      frame ??= requestAnimationFrame(animate);
+    } else {
+      if (frame != null) cancelAnimationFrame(frame);
+      frame = null;
+      lastFrame = 0;
+    }
+  }
+
+  new ResizeObserver(([entry]) => {
+    ({ width, height } = entry.contentRect);
+    const density = Math.min(2, window.devicePixelRatio || 1);
+    const pixelWidth = Math.round(width * density);
+    const pixelHeight = Math.round(height * density);
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    if (width && height) ink.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+    syncAnimation();
+  }).observe(canvas);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    syncAnimation();
+  }).observe(canvas);
+
+  function applyMotionPreference() {
+    if (motion.matches) angle = initialAngle;
+    syncAnimation();
+  }
+
+  motion.addEventListener("change", applyMotionPreference);
+  applyMotionPreference();
+}
+
+mountTurkeyHologram(document.querySelector(".hero-hologram"));
