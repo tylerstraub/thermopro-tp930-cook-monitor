@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tp930-cook-monitor"
+version = "0.1.0"
+description = "A local Bluetooth dashboard and SQLite logger for the ThermoPro TP930."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+
+[project.urls]
+Repository = "https://github.com/tylerstraub/thermopro-tp930-cook-monitor"
+Issues = "https://github.com/tylerstraub/thermopro-tp930-cook-monitor/issues"
+
+[project.optional-dependencies]
+bluetooth = ["bleak==3.1.0"]
+
+[project.scripts]
+cook-monitor = "cook_monitor.server:main"
+
+[tool.setuptools]
+packages = ["cook_monitor"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+cook_monitor = ["web/*.html", "web/*.css", "web/*.js"]

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090909">
+  <title>Cook Monitor · ThermoPro TP930</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div class="identity">
+        <p class="device">ThermoPro / TP930</p>
+        <h1>LET HIM COOK</h1>
+      </div>
+      <div class="connection" aria-label="Monitor status">
+        <span id="status" class="status" role="status">Connecting</span>
+        <span id="battery" class="battery"></span>
+        <span id="updated">Waiting for the first reading</span>
+      </div>
+    </header>
+    <section aria-label="Probe readings" id="probes" class="probes"></section>
+    <section class="history" aria-labelledby="history-title">
+      <div class="history-head">
+        <div>
+          <h2 id="history-title">Temperature history</h2>
+          <p id="range-summary"></p>
+        </div>
+        <div class="windows" role="group" aria-label="History window">
+          <button type="button" data-window="900" aria-pressed="false">15m</button>
+          <button type="button" data-window="3600" aria-pressed="false">1h</button>
+          <button type="button" data-window="7200" aria-pressed="true">2h</button>
+          <button type="button" data-window="28800" aria-pressed="false">8h</button>
+        </div>
+      </div>
+      <div class="plot">
+        <canvas id="chart" role="img" aria-label="Temperature history by probe, in degrees Fahrenheit"></canvas>
+        <div id="empty" class="empty">Waiting for temperature history</div>
+      </div>
+      <div id="legend" class="legend" role="group" aria-label="Visible traces"></div>
+    </section>
+    <details id="device-details" class="device-details" hidden>
+      <summary>Thermometer details</summary>
+      <dl>
+        <div><dt>Firmware</dt><dd id="firmware"></dd></div>
+        <div><dt>Model code</dt><dd id="model-code"></dd></div>
+        <div><dt>Device display</dt><dd id="display-unit"></dd></div>
+        <div><dt>Device beeper</dt><dd id="beeper"></dd></div>
+      </dl>
+      <p id="device-alarms"></p>
+      <p class="detail-note">Settings read when Bluetooth connects.</p>
+    </details>
+  </main>
+</body>
+</html>
